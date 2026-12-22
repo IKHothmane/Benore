@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {products,shippingFee} from './public/products.js';
 const root=dirname(fileURLToPath(import.meta.url)),publicDir=resolve(root,'public'),dataDir=resolve(process.env.DATA_DIR||resolve(root,'data'));
-const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.webp':'image/webp','.png':'image/png','.mp4':'video/mp4','.webm':'video/webm','.woff2':'font/woff2'};
+const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.webp':'image/webp','.png':'image/png','.mp4':'video/mp4','.webm':'video/webm','.woff2':'font/woff2','.webmanifest':'application/manifest+json'};
 const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value))};
 const text=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.trim().length<=max?v.trim():null;
 async function readBody(req){if(!req.headers['content-type']?.includes('application/json'))throw Error('Format JSON requis.');let n=0,chunks=[];for await(const chunk of req){n+=chunk.length;if(n>16000)throw Error('Requête trop volumineuse.');chunks.push(chunk)}return JSON.parse(Buffer.concat(chunks).toString())}
