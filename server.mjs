@@ -1,26 +1,110 @@
 import http from 'node:http';
-import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
-import {resolve,extname,dirname,sep} from 'node:path';
+import {mkdirSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
+import {resolve, extname, dirname, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {randomUUID,timingSafeEqual} from 'node:crypto';
-import {products,shippingFee} from './public/products.js';
-const root=dirname(fileURLToPath(import.meta.url)),publicDir=resolve(root,'public'),dataDir=resolve(process.env.DATA_DIR||resolve(root,'data'));
-const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.webp':'image/webp','.png':'image/png','.mp4':'video/mp4','.webm':'video/webm','.woff2':'font/woff2','.webmanifest':'application/manifest+json'};
-const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value))};
-const text=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.trim().length<=max?v.trim():null;
-async function readBody(req){if(!req.headers['content-type']?.includes('application/json'))throw Error('Format JSON requis.');let n=0,chunks=[];for await(const chunk of req){n+=chunk.length;if(n>16000)throw Error('Requête trop volumineuse.');chunks.push(chunk)}return JSON.parse(Buffer.concat(chunks).toString())}
-async function load(name){try{return JSON.parse(await readFile(resolve(dataDir,name+'.json'),'utf8'))}catch(e){if(e.code==='ENOENT')return [];throw e}}
-let queue=Promise.resolve();
-function append(name,record){const task=queue.then(async()=>{await mkdir(dataDir,{recursive:true,mode:0o700});const rows=await load(name);rows.push(record);const dest=resolve(dataDir,name+'.json'),tmp=dest+'.tmp';await writeFile(tmp,JSON.stringify(rows,null,2),{mode:0o600});await rename(tmp,dest)});queue=task.catch(()=>{});return task}
-function authorized(req){const token=process.env.ADMIN_TOKEN;if(!token||token.length<12)return false;const a=Buffer.from(req.headers.authorization||''),b=Buffer.from('Bearer '+token);return a.length===b.length&&timingSafeEqual(a,b)}
-export function validateOrder(data){if(!data||!Array.isArray(data.items)||!data.items.length||data.items.length>10)throw Error('Panier invalide.');const name=text(data.name,2,50),phone=text(data.phone,6,30),city=text(data.city||'',0,100),address=text(data.address,4,150),note=text(data.note||'',0,500);if(!name||!phone||!/^[+\d\s().-]+$/.test(phone)||city===null||!address||note===null)throw Error('Veuillez vérifier les coordonnées.');const used=new Set();const items=data.items.map(x=>{const p=products.find(p=>p.id===x?.id);if(!p||used.has(p.id)||!Number.isInteger(x.quantity)||x.quantity<1||x.quantity>10)throw Error('Article invalide.');used.add(p.id);return {id:p.id,name:p.name,quantity:x.quantity,price:p.price}});const subtotal=items.reduce((s,x)=>s+x.price*x.quantity,0);return {name,phone,city,address,note,items,subtotal,shipping:shippingFee,total:subtotal+shippingFee}}
-export function createServer(){return http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");try{const url=new URL(req.url,'http://localhost'),path=decodeURIComponent(url.pathname);
-if(path==='/api/orders'&&req.method==='POST'){let order;try{order=validateOrder(await readBody(req))}catch(e){return json(res,400,{error:e.message})}const record={id:'BN-'+randomUUID().slice(0,8).toUpperCase(),createdAt:new Date().toISOString(),status:'DEMO',...order};await append('orders',record);return json(res,201,{id:record.id,total:record.total})}
-if(path==='/api/contact'&&req.method==='POST'){let data;try{data=await readBody(req)}catch(e){return json(res,400,{error:e.message})}const name=text(data?.name,2,100),email=text(data?.email,5,200),message=text(data?.message,2,1500);if(!name||!email||!/^\S+@\S+\.\S+$/.test(email)||!message)return json(res,400,{error:'Message invalide.'});await append('messages',{id:randomUUID(),createdAt:new Date().toISOString(),name,email,message});return json(res,201,{ok:true})}
-if(path==='/api/admin'&&req.method==='GET'){if(!authorized(req))return json(res,401,{error:'Clé invalide ou administration non configurée.'});return json(res,200,{orders:await load('orders'),messages:await load('messages')})}
-if(path.startsWith('/api/'))return json(res,404,{error:'Endpoint inconnu.'});
-if(!['GET','HEAD'].includes(req.method)){res.writeHead(405);return res.end()}
-const file=extname(path)?resolve(publicDir,'.'+path):resolve(publicDir,'index.html');if(!file.startsWith(publicDir+sep)){res.writeHead(403);return res.end()}
-try{const bytes=await readFile(file),range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||'');if(range){const start=Number(range[1]),end=Math.min(range[2]?Number(range[2]):bytes.length-1,bytes.length-1);if(start>end){res.writeHead(416,{'Content-Range':'bytes */'+bytes.length});return res.end()}res.writeHead(206,{'Content-Type':MIME[extname(file)]||'application/octet-stream','Content-Range':`bytes ${start}-${end}/${bytes.length}`,'Accept-Ranges':'bytes','Content-Length':end-start+1});return res.end(req.method==='HEAD'?undefined:bytes.subarray(start,end+1))}res.writeHead(200,{'Content-Type':MIME[extname(file)]||'application/octet-stream','Cache-Control':extname(file)==='.html'?'no-cache':'public, max-age=3600'});res.end(req.method==='HEAD'?undefined:bytes)}catch(e){if(e.code==='ENOENT'){res.writeHead(404);res.end('Introuvable')}else throw e}
-}catch(e){console.error(e.message);if(!res.headersSent)json(res,500,{error:'Erreur serveur.'});else res.end()}})}
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){const port=Number(process.env.PORT||3000),host=process.env.HOST||'127.0.0.1';createServer().listen(port,host,()=>console.log('BENORE LUXURY: http://'+host+':'+port))}
+import {Readable} from 'node:stream';
+import {DatabaseSync} from 'node:sqlite';
+import {handleApi, validateOrder} from './api.js';
+
+export {validateOrder};
+
+const root = dirname(fileURLToPath(import.meta.url)), publicDir = resolve(root, 'public');
+const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.webp': 'image/webp', '.png': 'image/png', '.mp4': 'video/mp4', '.webm': 'video/webm', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json'};
+
+/** Même interface que D1, sur un fichier SQLite local ouvert à la première requête. */
+export function localDatabase(file) {
+  let db;
+  const open = () => {
+    if (!db) {
+      if (file !== ':memory:') mkdirSync(dirname(file), {recursive: true, mode: 0o700});
+      db = new DatabaseSync(file);
+    }
+    return db;
+  };
+  const statement = (sql, args = []) => {
+    // D1 accepte les paramètres numérotés (?1) ; node:sqlite les attend par nom.
+    const numbered = /\?\d/.test(sql);
+    const values = numbered ? [Object.fromEntries(args.map((v, i) => ['?' + (i + 1), v]))] : args;
+    const query = () => open().prepare(sql);
+    return {
+      bind: (...next) => statement(sql, next),
+      execute: () => ({meta: {changes: Number(query().run(...values).changes)}}),
+      run: async () => ({meta: {changes: Number(query().run(...values).changes)}}),
+      all: async () => ({results: query().all(...values)}),
+      first: async () => query().get(...values) ?? null
+    };
+  };
+  return {
+    prepare: sql => statement(sql),
+    // Synchrone du début à la fin : aucune autre requête ne s'intercale dans la transaction.
+    async batch(statements) {
+      const handle = open();
+      handle.exec('BEGIN');
+      try {
+        const results = statements.map(s => s.execute());
+        handle.exec('COMMIT');
+        return results;
+      } catch (error) {
+        handle.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    close() { db?.close(); db = undefined; }
+  };
+}
+
+async function api(req, res, env) {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+  headers.set('CF-Connecting-IP', req.socket.remoteAddress || 'local');
+  const body = ['GET', 'HEAD'].includes(req.method) ? undefined : Readable.toWeb(req);
+  const request = new Request(`http://${req.headers.host || 'localhost'}${req.url}`, {method: req.method, headers, body, duplex: 'half'});
+  const response = await handleApi(request, env, {waitUntil() {}});
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  res.end(Buffer.from(await response.arrayBuffer()));
+}
+
+export function createServer() {
+  const db = localDatabase(resolve(process.env.DATA_DIR || resolve(root, 'data'), 'benore.sqlite'));
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+    try {
+      const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+      if (path.startsWith('/api/')) return await api(req, res, {DB: db, ADMIN_TOKEN: process.env.ADMIN_TOKEN, VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_JWK: process.env.VAPID_PRIVATE_JWK, VAPID_SUBJECT: process.env.VAPID_SUBJECT});
+      if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405); return res.end(); }
+      const page = path === '/admin' || path.startsWith('/admin/') ? 'admin.html' : 'index.html';
+      const file = extname(path) ? resolve(publicDir, '.' + path) : resolve(publicDir, page);
+      if (!file.startsWith(publicDir + sep)) { res.writeHead(403); return res.end(); }
+      try {
+        const bytes = await readFile(file), range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+        if (range) {
+          const start = Number(range[1]), end = Math.min(range[2] ? Number(range[2]) : bytes.length - 1, bytes.length - 1);
+          if (start > end) { res.writeHead(416, {'Content-Range': 'bytes */' + bytes.length}); return res.end(); }
+          res.writeHead(206, {'Content-Type': MIME[extname(file)] || 'application/octet-stream', 'Content-Range': `bytes ${start}-${end}/${bytes.length}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1});
+          return res.end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
+        }
+        res.writeHead(200, {'Content-Type': MIME[extname(file)] || 'application/octet-stream', 'Cache-Control': extname(file) === '.html' ? 'no-cache' : 'public, max-age=3600'});
+        res.end(req.method === 'HEAD' ? undefined : bytes);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        res.writeHead(404);
+        res.end('Introuvable');
+      }
+    } catch (error) {
+      console.error(error.message);
+      if (!res.headersSent) { res.writeHead(500, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify({error: 'Erreur serveur.'})); }
+      else res.end();
+    }
+  });
+  server.on('close', () => db.close());
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT || 3000), host = process.env.HOST || '127.0.0.1';
+  createServer().listen(port, host, () => console.log('BENORE LUXURY: http://' + host + ':' + port));
+}

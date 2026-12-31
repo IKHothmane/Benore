@@ -1,5 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+// Base jetable : les tests ne touchent jamais au dossier data/.
+process.env.DATA_DIR=join(tmpdir(),'benore-order-test-'+process.pid);
 import {validateOrder,createServer} from '../server.mjs';
 const sample={name:'Test Client',phone:'0600000000',city:'Casablanca',address:'Adresse fictive',items:[{id:'emerald',quantity:2}]};
 test('total calculé côté serveur',()=>assert.equal(validateOrder({...sample,total:1}).total,523));

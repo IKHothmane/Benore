@@ -1,15 +1,18 @@
-import {products,shippingFee} from './public/products.js';
-const text=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.trim().length<=max?v.trim():null;
-export function validateOrder(data){if(!data||!Array.isArray(data.items)||!data.items.length||data.items.length>10)throw Error('Panier invalide.');const name=text(data.name,2,50),phone=text(data.phone,6,30),city=text(data.city||'',0,100),address=text(data.address,4,150),note=text(data.note||'',0,500);if(!name||!phone||!/^[+\d\s().-]+$/.test(phone)||city===null||!address||note===null)throw Error('Veuillez vérifier les coordonnées.');const used=new Set();const items=data.items.map(x=>{const p=products.find(p=>p.id===x?.id);if(!p||used.has(p.id)||!Number.isInteger(x.quantity)||x.quantity<1||x.quantity>10)throw Error('Article invalide.');used.add(p.id);return {id:p.id,name:p.name,quantity:x.quantity,price:p.price}});const subtotal=items.reduce((s,x)=>s+x.price*x.quantity,0);return {name,phone,city,address,note,items,subtotal,shipping:shippingFee,total:subtotal+shippingFee}}
+import {handleApi} from './api.js';
 
-const json=(status,data)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
-async function readBody(req){if(!req.headers.get('content-type')?.includes('application/json'))throw Error('Format JSON requis.');const reader=req.body?.getReader();if(!reader)throw Error('Corps requis.');let length=0;const chunks=[];while(true){const {done,value}=await reader.read();if(done)break;length+=value.byteLength;if(length>16000){await reader.cancel();throw Error('Requête trop volumineuse.')}chunks.push(value)}const data=new Uint8Array(length);let offset=0;for(const c of chunks){data.set(c,offset);offset+=c.length}return JSON.parse(new TextDecoder().decode(data));}
-async function authorized(req,env){if(typeof env.ADMIN_TOKEN!=='string'||env.ADMIN_TOKEN.length<12)return false;const enc=new TextEncoder();const [a,b]=await Promise.all([crypto.subtle.digest('SHA-256',enc.encode(req.headers.get('authorization')||'')),crypto.subtle.digest('SHA-256',enc.encode('Bearer '+env.ADMIN_TOKEN))]);const aa=new Uint8Array(a),bb=new Uint8Array(b);let diff=0;for(let i=0;i<aa.length;i++)diff|=aa[i]^bb[i];return diff===0}
-export default {async fetch(req,env){const path=new URL(req.url).pathname;try{
-if(path==='/api/orders'&&req.method==='POST'){let order;try{order=validateOrder(await readBody(req))}catch(e){return json(400,{error:e.message})}const record={id:'BN-'+crypto.randomUUID().toUpperCase(),createdAt:new Date().toISOString(),status:'DEMO',...order};await env.DB.prepare('INSERT INTO orders(id,created_at,payload) VALUES(?,?,?)').bind(record.id,record.createdAt,JSON.stringify(record)).run();return json(201,{id:record.id,total:record.total})}
-if(path==='/api/contact'&&req.method==='POST'){let d;try{d=await readBody(req)}catch(e){return json(400,{error:e.message})}const name=text(d?.name,2,100),email=text(d?.email,5,200),message=text(d?.message,2,1500);if(!name||!email||!/^\S+@\S+\.\S+$/.test(email)||!message)return json(400,{error:'Message invalide.'});const record={id:crypto.randomUUID(),createdAt:new Date().toISOString(),name,email,message};await env.DB.prepare('INSERT INTO messages(id,created_at,payload) VALUES(?,?,?)').bind(record.id,record.createdAt,JSON.stringify(record)).run();return json(201,{ok:true})}
-if(path==='/api/admin'&&req.method==='GET'){if(!await authorized(req,env))return json(401,{error:'Clé invalide ou administration non configurée.'});const [orders,messages]=await Promise.all([env.DB.prepare('SELECT payload FROM orders ORDER BY created_at DESC LIMIT 500').all(),env.DB.prepare('SELECT payload FROM messages ORDER BY created_at DESC LIMIT 500').all()]);return json(200,{orders:orders.results.map(x=>JSON.parse(x.payload)),messages:messages.results.map(x=>JSON.parse(x.payload))})}
-if(path.startsWith('/api/'))return json(404,{error:'Endpoint inconnu.'});
-if(!['GET','HEAD'].includes(req.method))return json(405,{error:'Méthode non autorisée.'});
-let res=await env.ASSETS.fetch(req);if(res.status===404&&!path.split('/').pop().includes('.'))res=await env.ASSETS.fetch(new Request(new URL('/',req.url),req));const headers=new Headers(res.headers);headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','no-referrer');headers.set('X-Frame-Options','DENY');headers.set('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self'; font-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");return new Response(res.body,{status:res.status,headers});
-}catch(e){console.error('Benore request failed');return json(500,{error:'Erreur serveur.'})}}};
+export default {async fetch(req, env, context) {
+  const path = new URL(req.url).pathname;
+  if (path.startsWith('/api/')) return handleApi(req, env, context);
+  if (!['GET', 'HEAD'].includes(req.method)) return Response.json({error: 'Méthode non autorisée.'}, {status: 405});
+  let res = await env.ASSETS.fetch(req);
+  if (res.status === 404 && !path.split('/').pop().includes('.')) {
+    const page = path === '/admin' || path.startsWith('/admin/') ? '/admin' : '/';
+    res = await env.ASSETS.fetch(new Request(new URL(page, req.url), req));
+  }
+  const headers = new Headers(res.headers);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Referrer-Policy', 'no-referrer');
+  headers.set('X-Frame-Options', 'DENY');
+  headers.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self'; font-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  return new Response(res.body, {status: res.status, headers});
+}};

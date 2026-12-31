@@ -1,0 +1,20 @@
+{
+  "id": "/admin",
+  "name": "BENORE Admin",
+  "short_name": "BENORE Admin",
+  "lang": "fr",
+  "start_url": "/admin",
+  "scope": "/admin",
+  "display": "standalone",
+  "description": "Gestion de la boutique BENORE LUXURY : produits, commandes et clients.",
+  "background_color": "#FFFDF9",
+  "theme_color": "#59182B",
+  "icons": [
+    {"src": "/assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ],
+  "shortcuts": [
+    {"name": "Commandes", "url": "/admin/orders"},
+    {"name": "Nouveau produit", "url": "/admin/products/new"}
+  ]
+}
